@@ -1,0 +1,771 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>德州扑克 · 屏幕识别 → 牌面 → 决策</title>
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.1/dist/ort.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a; --card: #1e293b; --accent: #22c55e; --danger: #ef4444;
+      --warn: #f59e0b; --text: #e2e8f0; --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg); color: var(--text); min-height: 100vh; padding: 16px;
+    }
+    h1 { font-size: 1.4rem; margin-bottom: 4px; }
+    .sub { color: var(--muted); font-size: 0.88rem; margin-bottom: 16px; }
+    .grid { display: grid; grid-template-columns: 1fr 340px; gap: 16px; max-width: 1400px; margin: 0 auto; }
+    @media (max-width: 1000px) { .grid { grid-template-columns: 1fr; } }
+    .panel {
+      background: var(--card); border-radius: 12px; padding: 14px; border: 1px solid #334155; margin-bottom: 12px;
+    }
+    .panel h2 { font-size: 1rem; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; }
+    .step { background: #334155; color: #94a3b8; font-size: 0.75rem; padding: 2px 8px; border-radius: 99px; }
+    video, #overlayCanvas {
+      width: 100%; border-radius: 8px; background: #000; max-height: 380px; object-fit: contain; display: block;
+    }
+    .video-wrap { position: relative; }
+    #overlayCanvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+    button {
+      background: #334155; color: var(--text); border: none; padding: 8px 12px; border-radius: 8px;
+      cursor: pointer; font-size: 0.85rem;
+    }
+    button:hover { background: #475569; }
+    button.primary { background: var(--accent); color: #052e16; font-weight: 600; }
+    button.danger { background: var(--danger); }
+    button.warn { background: var(--warn); color: #422006; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .slots { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-top: 8px; }
+    .slot {
+      background: #0f172a; border: 2px dashed #475569; border-radius: 8px; padding: 6px 2px;
+      text-align: center; min-height: 68px; font-size: 0.72rem;
+    }
+    .slot.filled { border-style: solid; border-color: var(--accent); }
+    .slot .label { color: var(--muted); margin-bottom: 2px; }
+    .slot .card-text { font-size: 1.05rem; font-weight: 700; }
+    .hint { font-size: 0.82rem; color: var(--muted); margin-top: 6px; line-height: 1.45; }
+    .equity-box { font-size: 2.1rem; font-weight: 700; text-align: center; margin: 10px 0; }
+    .equity-box.high { color: var(--accent); }
+    .equity-box.mid { color: var(--warn); }
+    .equity-box.low { color: var(--danger); }
+    .action {
+      text-align: center; font-size: 1.25rem; font-weight: 700; padding: 12px; border-radius: 10px; margin-top: 6px;
+    }
+    .action.fold { background: #7f1d1d; }
+    .action.check { background: #1e3a5f; }
+    .action.raise { background: #14532d; }
+    label { display: block; margin: 8px 0 4px; font-size: 0.82rem; color: var(--muted); }
+    input, select {
+      width: 100%; padding: 7px 8px; border-radius: 6px; border: 1px solid #475569;
+      background: #0f172a; color: var(--text); font-size: 0.9rem;
+    }
+    .manual-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 6px; }
+    .log {
+      font-family: ui-monospace, monospace; font-size: 0.72rem; max-height: 160px; overflow-y: auto;
+      background: #0f172a; padding: 8px; border-radius: 6px; color: var(--muted); white-space: pre-wrap;
+    }
+    .note {
+      margin-top: 12px; padding: 12px; background: #1e293b; border-left: 4px solid var(--warn);
+      font-size: 0.82rem; color: var(--muted); max-width: 1400px; margin-left: auto; margin-right: auto;
+    }
+    .pipeline {
+      display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; max-width: 1400px; margin-left: auto; margin-right: auto;
+    }
+    .pipe-step {
+      background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 6px 12px; font-size: 0.8rem;
+    }
+    .pipe-step.on { border-color: var(--accent); color: var(--accent); }
+    .pipe-arrow { color: #475569; align-self: center; }
+    .mode-tag {
+      display: inline-block; font-size: 0.7rem; padding: 2px 6px; border-radius: 4px;
+      background: #334155; color: var(--muted); margin-left: 6px;
+    }
+    .mode-tag.ocr { background: #1e3a5f; color: #93c5fd; }
+    .mode-tag.onnx { background: #14532d; color: #86efac; }
+  </style>
+</head>
+<body>
+  <h1>德州扑克 · 屏幕识别 → 牌面 → 决策</h1>
+  <p class="sub">完整链路：捕捉屏幕 → 标记牌位 → <b>纯视觉 OCR / 像素识别</b>（或 ONNX）→ 胜率 → 行动建议</p>
+
+  <div class="pipeline">
+    <div class="pipe-step" id="p1">1. 捕捉屏幕</div>
+    <span class="pipe-arrow">→</span>
+    <div class="pipe-step" id="p2">2. 标记牌位</div>
+    <span class="pipe-arrow">→</span>
+    <div class="pipe-step" id="p3">3. 识别牌面</div>
+    <span class="pipe-arrow">→</span>
+    <div class="pipe-step" id="p4">4. 计算胜率</div>
+    <span class="pipe-arrow">→</span>
+    <div class="pipe-step" id="p5">5. 行动建议</div>
+  </div>
+
+  <div class="grid">
+    <div>
+      <div class="panel">
+        <h2><span class="step">1</span> 屏幕捕捉</h2>
+        <div class="btn-row">
+          <button class="primary" id="btnCapture">开始捕捉屏幕 / 窗口</button>
+          <button id="btnStop">停止</button>
+        </div>
+        <div class="video-wrap">
+          <video id="screenVideo" autoplay playsinline muted></video>
+          <canvas id="overlayCanvas"></canvas>
+        </div>
+        <p class="hint" id="captureHint">点击「开始捕捉」并选择扑克客户端窗口。</p>
+      </div>
+
+      <div class="panel">
+        <h2><span class="step">2</span> 标记 7 个牌位（按顺序点击画面）</h2>
+        <div class="btn-row">
+          <button class="warn" id="btnMark">开始标记牌位</button>
+          <button id="btnClearMarks">清除标记</button>
+        </div>
+        <p class="hint" id="markHint">
+          顺序：手牌1 → 手牌2 → 翻牌1 → 翻牌2 → 翻牌3 → 转牌 → 河牌。<br>
+          请点击每张牌<strong>左上角点数区域</strong>（OCR 更准）或中心。
+        </p>
+        <div class="slots" id="cardSlots">
+          <div class="slot"><div class="label">手牌1</div><div class="card-text" id="c0">—</div></div>
+          <div class="slot"><div class="label">手牌2</div><div class="card-text" id="c1">—</div></div>
+          <div class="slot"><div class="label">翻牌1</div><div class="card-text" id="c2">—</div></div>
+          <div class="slot"><div class="label">翻牌2</div><div class="card-text" id="c3">—</div></div>
+          <div class="slot"><div class="label">翻牌3</div><div class="card-text" id="c4">—</div></div>
+          <div class="slot"><div class="label">转牌</div><div class="card-text" id="c5">—</div></div>
+          <div class="slot"><div class="label">河牌</div><div class="card-text" id="c6">—</div></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2><span class="step">3</span> 识别牌面</h2>
+        <div class="btn-row">
+          <button class="primary" id="btnOcr" disabled>
+            纯视觉 OCR 识别 <span class="mode-tag ocr">推荐</span>
+          </button>
+          <button id="btnOnnxRec" disabled>
+            像素模型识别 <span class="mode-tag onnx">ONNX</span>
+          </button>
+          <button id="btnExportCrops" disabled class="warn">导出裁剪图（训练用）</button>
+        </div>
+        <p class="hint">
+          <b>OCR</b>：免训练，点数较准，花色仅分红黑。<br>
+          <b>像素模型</b>：用屏幕裁剪训练的 ONNX，可识别 52 种完整牌面。<br>
+          <b>导出裁剪</b>：下载 7 张 PNG，放入 dataset/train/Ah/ 等文件夹后训练。
+        </p>
+
+        <h3 style="font-size:0.9rem;margin-top:12px;margin-bottom:6px;">手动修正</h3>
+        <div class="manual-grid">
+          <input id="m0" placeholder="手牌1 如 Ah" />
+          <input id="m1" placeholder="手牌2" />
+          <input id="m2" placeholder="翻1" />
+          <input id="m3" placeholder="翻2" />
+          <input id="m4" placeholder="翻3" />
+          <input id="m5" placeholder="转" />
+          <input id="m6" placeholder="河" />
+        </div>
+        <div class="btn-row">
+          <button class="primary" id="btnApplyManual">应用手动牌面</button>
+          <button id="btnClearCards">清空牌面</button>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="panel">
+        <h2><span class="step">4</span> 胜率计算</h2>
+        <label>对手人数（不含自己）</label>
+        <select id="numOpponents">
+          <option value="1">1 人</option>
+          <option value="2" selected>2 人</option>
+          <option value="3">3 人</option>
+          <option value="4">4 人</option>
+          <option value="5">5 人</option>
+          <option value="6">6 人</option>
+          <option value="7">7 人</option>
+          <option value="8">8 人</option>
+        </select>
+        <label>模拟次数</label>
+        <select id="sims">
+          <option value="2000">2,000（快）</option>
+          <option value="5000" selected>5,000</option>
+          <option value="10000">10,000</option>
+          <option value="20000">20,000</option>
+        </select>
+        <div class="btn-row">
+          <button class="primary" id="btnCalc">计算胜率</button>
+        </div>
+        <div class="equity-box" id="equityDisplay">—</div>
+        <div style="text-align:center;color:var(--muted);font-size:0.82rem;" id="equityDetail"></div>
+      </div>
+
+      <div class="panel">
+        <h2><span class="step">5</span> 行动建议</h2>
+        <label>底池大小</label>
+        <input type="number" id="potSize" value="100" min="0" />
+        <label>需要跟注金额（0 = 可自由让牌）</label>
+        <input type="number" id="toCall" value="20" min="0" />
+        <div class="action" id="actionBox">等待计算</div>
+        <p class="hint" id="actionReason"></p>
+      </div>
+
+      <div class="panel">
+        <h2>模型与日志</h2>
+        <label>可选：加载 ONNX 模型</label>
+        <input type="file" id="onnxFile" accept=".onnx" />
+        <div class="btn-row">
+          <button id="btnLoadOnnx">加载 ONNX</button>
+        </div>
+        <div class="log" id="log"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="note">
+    <strong>纯视觉识别说明：</strong>
+    使用 Tesseract.js 对裁剪区域做 OCR 识别点数（A/2–10/J/Q/K），再用像素红色占比区分红黑花色。
+    花色在红黑内部会做简单启发式（默认红→h，黑→s，可手动改）。
+    标记时尽量点在牌的<strong>左上角点数</strong>附近，识别更稳。仅供学习研究。
+  </div>
+
+  <script>
+    // ==================== 常量与工具 ====================
+    const RANKS = ["A","2","3","4","5","6","7","8","9","10","J","Q","K"];
+    const SUITS = ["s","h","d","c"];
+    const RANK_MAP = { A:12, K:11, Q:10, J:9, T:8, "10":8, "9":7,"8":6,"7":5,"6":4,"5":3,"4":2,"3":1,"2":0 };
+    const SUIT_MAP = { s:0, h:1, d:2, c:3 };
+    const SLOT_NAMES = ["手牌1","手牌2","翻牌1","翻牌2","翻牌3","转牌","河牌"];
+
+    function log(msg) {
+      const el = document.getElementById("log");
+      el.textContent = new Date().toLocaleTimeString() + "  " + msg + "\n" + el.textContent;
+    }
+    function setPipe(n) {
+      for (let i = 1; i <= 5; i++) {
+        document.getElementById("p" + i).classList.toggle("on", i <= n);
+      }
+    }
+    function parseCard(str) {
+      if (!str) return null;
+      str = str.trim().toUpperCase().replace("10", "T");
+      if (str.length < 2) return null;
+      const rank = str.slice(0, -1);
+      const suit = str.slice(-1).toLowerCase();
+      if (!(rank in RANK_MAP) && rank !== "T") return null;
+      if (!"shdc".includes(suit)) return null;
+      return { rank: rank === "T" ? "T" : rank, suit, code: (rank === "T" ? "T" : rank) + suit };
+    }
+    function cardToStr(c) {
+      if (!c) return "—";
+      const r = c.rank === "T" ? "10" : c.rank;
+      const sym = { s:"♠", h:"♥", d:"♦", c:"♣" }[c.suit];
+      return r + sym;
+    }
+
+    // ==================== 屏幕捕捉 ====================
+    let stream = null;
+    const video = document.getElementById("screenVideo");
+    const overlay = document.getElementById("overlayCanvas");
+    const octx = overlay.getContext("2d");
+
+    document.getElementById("btnCapture").onclick = async () => {
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+        video.srcObject = stream;
+        setPipe(1);
+        log("屏幕捕捉已开始");
+        document.getElementById("captureHint").textContent = "捕捉中。接下来点击「开始标记牌位」。";
+        video.onloadedmetadata = () => syncOverlaySize();
+      } catch (e) {
+        log("捕捉失败: " + e.message);
+      }
+    };
+    document.getElementById("btnStop").onclick = () => {
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = null;
+        video.srcObject = null;
+        log("已停止捕捉");
+      }
+    };
+
+    function syncOverlaySize() {
+      const rect = video.getBoundingClientRect();
+      overlay.width = video.videoWidth || rect.width;
+      overlay.height = video.videoHeight || rect.height;
+      overlay.style.width = "100%";
+      overlay.style.height = "100%";
+      drawMarks();
+    }
+
+    // ==================== 牌位标记 ====================
+    let marks = [];
+    let marking = false;
+
+    document.getElementById("btnMark").onclick = () => {
+      if (!video.srcObject) { log("请先开始屏幕捕捉"); return; }
+      marks = [];
+      marking = true;
+      overlay.style.pointerEvents = "auto";
+      syncOverlaySize();
+      setPipe(2);
+      document.getElementById("markHint").textContent =
+        `请点击第 1 张牌（${SLOT_NAMES[0]}）左上角点数区域。剩余 7 个。`;
+      log("进入标记模式");
+    };
+
+    document.getElementById("btnClearMarks").onclick = () => {
+      marks = [];
+      marking = false;
+      overlay.style.pointerEvents = "none";
+      drawMarks();
+      document.getElementById("btnOcr").disabled = true;
+      document.getElementById("btnOnnxRec").disabled = true;
+      document.getElementById("btnExportCrops").disabled = true;
+      document.getElementById("markHint").textContent = "标记已清除。";
+    };
+
+    overlay.addEventListener("click", (e) => {
+      if (!marking || marks.length >= 7) return;
+      const rect = overlay.getBoundingClientRect();
+      const scaleX = overlay.width / rect.width;
+      const scaleY = overlay.height / rect.height;
+      const x = (e.clientX - rect.left) * scaleX;
+      const y = (e.clientY - rect.top) * scaleY;
+      marks.push({ x, y });
+      drawMarks();
+      if (marks.length < 7) {
+        document.getElementById("markHint").textContent =
+          `请点击第 ${marks.length + 1} 张牌（${SLOT_NAMES[marks.length]}）。已标记 ${marks.length}/7`;
+      } else {
+        marking = false;
+        overlay.style.pointerEvents = "none";
+        document.getElementById("btnOcr").disabled = false;
+        document.getElementById("btnOnnxRec").disabled = false;
+        document.getElementById("btnExportCrops").disabled = false;
+        document.getElementById("markHint").textContent =
+          "7 个牌位已标记。可直接点「纯视觉 OCR 识别」，或加载 ONNX 后用深度学习识别。";
+        log("牌位标记完成");
+      }
+    });
+
+    function drawMarks() {
+      octx.clearRect(0, 0, overlay.width, overlay.height);
+      marks.forEach((m, i) => {
+        octx.beginPath();
+        octx.arc(m.x, m.y, 16, 0, Math.PI * 2);
+        octx.strokeStyle = "#22c55e";
+        octx.lineWidth = 3;
+        octx.stroke();
+        octx.fillStyle = "rgba(34,197,94,0.2)";
+        octx.fill();
+        octx.fillStyle = "#fff";
+        octx.font = "bold 13px sans-serif";
+        octx.textAlign = "center";
+        octx.fillText(String(i + 1), m.x, m.y + 4);
+      });
+    }
+
+    // ==================== 牌面状态 ====================
+    let currentCards = [null, null, null, null, null, null, null];
+
+    function updateSlots() {
+      for (let i = 0; i < 7; i++) {
+        const el = document.getElementById("c" + i);
+        const slot = el.parentElement;
+        if (currentCards[i]) {
+          el.textContent = cardToStr(currentCards[i]);
+          slot.classList.add("filled");
+          document.getElementById("m" + i).value = currentCards[i].code.replace("T", "10");
+        } else {
+          el.textContent = "—";
+          slot.classList.remove("filled");
+        }
+      }
+    }
+
+    document.getElementById("btnApplyManual").onclick = () => {
+      for (let i = 0; i < 7; i++) currentCards[i] = parseCard(document.getElementById("m" + i).value);
+      updateSlots();
+      setPipe(3);
+      log("已应用手动牌面");
+    };
+    document.getElementById("btnClearCards").onclick = () => {
+      currentCards = [null, null, null, null, null, null, null];
+      for (let i = 0; i < 7; i++) document.getElementById("m" + i).value = "";
+      updateSlots();
+    };
+
+    // ==================== 抓帧与裁剪 ====================
+    function grabFrame() {
+      const frame = document.createElement("canvas");
+      frame.width = video.videoWidth;
+      frame.height = video.videoHeight;
+      frame.getContext("2d").drawImage(video, 0, 0);
+      return frame;
+    }
+
+    function cropAround(cx, cy, srcCanvas, size = 100) {
+      const half = size / 2;
+      const x = Math.max(0, Math.min(srcCanvas.width - size, cx - half));
+      const y = Math.max(0, Math.min(srcCanvas.height - size, cy - half));
+      const tmp = document.createElement("canvas");
+      tmp.width = size;
+      tmp.height = size;
+      tmp.getContext("2d").drawImage(srcCanvas, x, y, size, size, 0, 0, size, size);
+      return tmp;
+    }
+
+    // ==================== 纯视觉：像素花色 + OCR 点数 ====================
+    function detectSuitByPixels(canvas) {
+      const ctx = canvas.getContext("2d");
+      const { width, height } = canvas;
+      const data = ctx.getImageData(0, 0, width, height).data;
+      let red = 0, dark = 0, total = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i], g = data[i+1], b = data[i+2];
+        // 跳过接近白色/背景
+        if (r > 220 && g > 220 && b > 220) continue;
+        if (r < 30 && g < 30 && b < 30) continue;
+        total++;
+        // 红色系（红心/方块）
+        if (r > 140 && r > g * 1.25 && r > b * 1.25) red++;
+        // 深色（黑桃/梅花）
+        if (r < 90 && g < 90 && b < 90) dark++;
+      }
+      if (total < 10) return "s"; // 默认
+      const redRatio = red / total;
+      const darkRatio = dark / total;
+      // 红色更多 → 红桃（启发式，可手动改成方块）
+      if (redRatio > 0.12 && redRatio > darkRatio * 0.8) return "h";
+      return "s";
+    }
+
+    function normalizeRankText(text) {
+      if (!text) return null;
+      let t = text.toUpperCase().replace(/\s+/g, "").replace(/[^A-Z0-9]/g, "");
+      // 常见 OCR 误读修正
+      t = t.replace(/O/g, "0").replace(/I/g, "1").replace(/L/g, "1");
+      if (t.includes("10") || t === "1O" || t === "IO") return "T";
+      if (t.includes("A")) return "A";
+      if (t.includes("K")) return "K";
+      if (t.includes("Q")) return "Q";
+      if (t.includes("J")) return "J";
+      for (const r of ["9","8","7","6","5","4","3","2"]) {
+        if (t.includes(r)) return r;
+      }
+      // 单独数字
+      if (/^10$/.test(t)) return "T";
+      if (/^[2-9]$/.test(t)) return t;
+      if (t === "1") return null; // 太不确定
+      return null;
+    }
+
+    let tesseractWorker = null;
+    async function ensureTesseract() {
+      if (tesseractWorker) return tesseractWorker;
+      log("初始化 Tesseract OCR 引擎（首次较慢）...");
+      tesseractWorker = await Tesseract.createWorker("eng", 1, {
+        logger: m => {
+          if (m.status === "recognizing text" && m.progress) {
+            // 安静一点
+          }
+        }
+      });
+      // 限制字符集，提高扑克点数识别率
+      await tesseractWorker.setParameters({
+        tessedit_char_whitelist: "A234567890JQK10",
+        classify_bln_numeric_mode: "0",
+      });
+      log("Tesseract 就绪");
+      return tesseractWorker;
+    }
+
+    async function recognizeOneOcr(cropCanvas) {
+      // 放大并增强对比度，利于 OCR
+      const big = document.createElement("canvas");
+      big.width = 160;
+      big.height = 160;
+      const bctx = big.getContext("2d");
+      bctx.imageSmoothingEnabled = false;
+      bctx.drawImage(cropCanvas, 0, 0, 160, 160);
+      // 简单二值化增强
+      const img = bctx.getImageData(0, 0, 160, 160);
+      const d = img.data;
+      for (let i = 0; i < d.length; i += 4) {
+        const gray = 0.3 * d[i] + 0.59 * d[i+1] + 0.11 * d[i+2];
+        const v = gray > 140 ? 255 : 0;
+        d[i] = d[i+1] = d[i+2] = v;
+      }
+      bctx.putImageData(img, 0, 0);
+
+      const worker = await ensureTesseract();
+      const result = await worker.recognize(big);
+      const raw = (result.data.text || "").trim();
+      const rank = normalizeRankText(raw);
+      const suit = detectSuitByPixels(cropCanvas);
+      return { rank, suit, raw };
+    }
+
+    document.getElementById("btnOcr").onclick = async () => {
+      if (!video.srcObject) { log("请先捕捉屏幕"); return; }
+      if (marks.length < 7) { log("请先标记 7 个牌位"); return; }
+
+      const btn = document.getElementById("btnOcr");
+      btn.disabled = true;
+      log("开始纯视觉 OCR + 像素识别...");
+      try {
+        const frame = grabFrame();
+        for (let i = 0; i < 7; i++) {
+          const crop = cropAround(marks[i].x, marks[i].y, frame, 110);
+          const { rank, suit, raw } = await recognizeOneOcr(crop);
+          if (rank) {
+            currentCards[i] = { rank, suit, code: rank + suit };
+            log(`${SLOT_NAMES[i]}: OCR="${raw}" → ${rank}${suit}`);
+          } else {
+            currentCards[i] = null;
+            log(`${SLOT_NAMES[i]}: OCR 未识别到点数 (raw="${raw}")，请手动填`);
+          }
+        }
+        updateSlots();
+        setPipe(3);
+        log("OCR 识别完成，请核对牌面（尤其是花色）后计算胜率");
+      } catch (e) {
+        log("OCR 出错: " + e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    // ==================== ONNX 识别（可选） ====================
+    let ortSession = null;
+    const CROP_SIZE = 64;
+
+    document.getElementById("btnLoadOnnx").onclick = async () => {
+      const file = document.getElementById("onnxFile").files[0];
+      if (!file) { log("请先选择 .onnx 文件"); return; }
+      try {
+        const buffer = await file.arrayBuffer();
+        ortSession = await ort.InferenceSession.create(buffer);
+        log("ONNX 加载成功: " + file.name);
+      } catch (e) {
+        log("ONNX 加载失败: " + e.message);
+      }
+    };
+
+    function canvasToTensor(canvas) {
+      const tmp = document.createElement("canvas");
+      tmp.width = CROP_SIZE; tmp.height = CROP_SIZE;
+      tmp.getContext("2d").drawImage(canvas, 0, 0, CROP_SIZE, CROP_SIZE);
+      const data = tmp.getContext("2d").getImageData(0, 0, CROP_SIZE, CROP_SIZE).data;
+      const arr = new Float32Array(1 * 3 * CROP_SIZE * CROP_SIZE);
+      for (let y = 0; y < CROP_SIZE; y++) {
+        for (let x = 0; x < CROP_SIZE; x++) {
+          const i = (y * CROP_SIZE + x) * 4;
+          const idx = y * CROP_SIZE + x;
+          arr[0 * CROP_SIZE * CROP_SIZE + idx] = (data[i] / 255 - 0.5) / 0.5;
+          arr[1 * CROP_SIZE * CROP_SIZE + idx] = (data[i+1] / 255 - 0.5) / 0.5;
+          arr[2 * CROP_SIZE * CROP_SIZE + idx] = (data[i+2] / 255 - 0.5) / 0.5;
+        }
+      }
+      return new ort.Tensor("float32", arr, [1, 3, CROP_SIZE, CROP_SIZE]);
+    }
+
+    document.getElementById("btnOnnxRec").onclick = async () => {
+      if (!video.srcObject) { log("请先捕捉屏幕"); return; }
+      if (marks.length < 7) { log("请先标记 7 个牌位"); return; }
+      if (!ortSession) { log("请先加载 ONNX 模型"); return; }
+
+      log("开始 ONNX 识别...");
+      try {
+        const frame = grabFrame();
+        for (let i = 0; i < 7; i++) {
+          const crop = cropAround(marks[i].x, marks[i].y, frame, 90);
+          const input = canvasToTensor(crop);
+          const feeds = {};
+          feeds[ortSession.inputNames[0]] = input;
+          const out = await ortSession.run(feeds);
+          const rankLogits = out[ortSession.outputNames[0]].data;
+          const suitLogits = out[ortSession.outputNames[1]].data;
+          let ri = 0, si = 0;
+          for (let k = 1; k < 13; k++) if (rankLogits[k] > rankLogits[ri]) ri = k;
+          for (let k = 1; k < 4; k++) if (suitLogits[k] > suitLogits[si]) si = k;
+          const rank = RANKS[ri] === "10" ? "T" : RANKS[ri];
+          const suit = SUITS[si];
+          currentCards[i] = { rank, suit, code: rank + suit };
+        }
+        updateSlots();
+        setPipe(3);
+        log("ONNX 识别完成，请人工核对");
+      } catch (e) {
+        log("ONNX 识别出错: " + e.message);
+      }
+    };
+
+    // ==================== 导出裁剪图供像素训练 ====================
+    document.getElementById("btnExportCrops").onclick = () => {
+      if (!video.srcObject) { log("请先捕捉屏幕"); return; }
+      if (marks.length < 7) { log("请先标记 7 个牌位"); return; }
+      const frame = grabFrame();
+      const ts = Date.now();
+      marks.forEach((m, i) => {
+        const crop = cropAround(m.x, m.y, frame, 120);
+        const a = document.createElement("a");
+        a.download = `crop_${SLOT_NAMES[i]}_${ts}_${i}.png`;
+        a.href = crop.toDataURL("image/png");
+        a.click();
+      });
+      log("已导出 7 张裁剪 PNG。请改名为正确标签并放入 dataset/train/<标签>/ 例如 Ah/、Kd/、10s/");
+      log("然后运行: python training/train_from_screenshots.py --data dataset");
+    };
+
+    // ==================== 牌力 + Monte Carlo + 决策 ====================
+    function evaluateHand(cards) {
+      if (cards.length < 5) return 0;
+      let best = 0;
+      const n = cards.length;
+      function combo(start, chosen) {
+        if (chosen.length === 5) {
+          const score = scoreFive(chosen.map(i => cards[i]));
+          if (score > best) best = score;
+          return;
+        }
+        for (let i = start; i < n; i++) {
+          chosen.push(i); combo(i + 1, chosen); chosen.pop();
+        }
+      }
+      combo(0, []);
+      return best;
+    }
+
+    function scoreFive(five) {
+      const ranks = five.map(c => c.rank).sort((a, b) => b - a);
+      const suits = five.map(c => c.suit);
+      const isFlush = suits.every(s => s === suits[0]);
+      const uniq = [...new Set(ranks)];
+      let isStraight = false, highStraight = 0;
+      if (uniq.length === 5) {
+        if (ranks[0] - ranks[4] === 4) { isStraight = true; highStraight = ranks[0]; }
+        else if (ranks[0] === 12 && ranks[1] === 3 && ranks[2] === 2 && ranks[3] === 1 && ranks[4] === 0) {
+          isStraight = true; highStraight = 3;
+        }
+      }
+      const counts = {};
+      ranks.forEach(r => counts[r] = (counts[r] || 0) + 1);
+      const countVals = Object.values(counts).sort((a, b) => b - a);
+      const byCount = Object.entries(counts).sort((a, b) => b[1] - a[1] || b[0] - a[0]);
+      const cat = (c, kickers) => c * 1e10 + kickers.reduce((acc, k, i) => acc + k * Math.pow(15, 4 - i), 0);
+      if (isStraight && isFlush) return cat(8, [highStraight]);
+      if (countVals[0] === 4) return cat(7, [+byCount[0][0], +byCount[1][0]]);
+      if (countVals[0] === 3 && countVals[1] === 2) return cat(6, [+byCount[0][0], +byCount[1][0]]);
+      if (isFlush) return cat(5, ranks);
+      if (isStraight) return cat(4, [highStraight]);
+      if (countVals[0] === 3) return cat(3, [+byCount[0][0], +byCount[1][0], +byCount[2][0]]);
+      if (countVals[0] === 2 && countVals[1] === 2) {
+        const pairs = byCount.filter(x => x[1] === 2).map(x => +x[0]).sort((a,b)=>b-a);
+        const kicker = +byCount.find(x => x[1] === 1)[0];
+        return cat(2, [pairs[0], pairs[1], kicker]);
+      }
+      if (countVals[0] === 2) return cat(1, [+byCount[0][0], +byCount[1][0], +byCount[2][0], +byCount[3][0]]);
+      return cat(0, ranks);
+    }
+
+    function cardToInternal(c) {
+      return { rank: RANK_MAP[c.rank === "T" ? "T" : c.rank], suit: SUIT_MAP[c.suit] };
+    }
+    function allCardsDeck() {
+      const deck = [];
+      for (let r = 0; r < 13; r++) for (let s = 0; s < 4; s++) deck.push({ rank: r, suit: s });
+      return deck;
+    }
+
+    function monteCarloEquity(hole, board, numOpponents, iterations) {
+      const used = new Set();
+      hole.forEach(c => used.add(c.rank + "-" + c.suit));
+      board.forEach(c => used.add(c.rank + "-" + c.suit));
+      let wins = 0, ties = 0;
+      const deck = allCardsDeck().filter(c => !used.has(c.rank + "-" + c.suit));
+      for (let i = 0; i < iterations; i++) {
+        const remaining = deck.slice();
+        for (let j = remaining.length - 1; j > 0; j--) {
+          const k = Math.floor(Math.random() * (j + 1));
+          [remaining[j], remaining[k]] = [remaining[k], remaining[j]];
+        }
+        let idx = 0;
+        const fullBoard = board.slice();
+        while (fullBoard.length < 5) fullBoard.push(remaining[idx++]);
+        const oppHands = [];
+        for (let o = 0; o < numOpponents; o++) oppHands.push([remaining[idx++], remaining[idx++]]);
+        const heroScore = evaluateHand([...hole, ...fullBoard]);
+        let heroWin = true, tieCount = 1;
+        for (const opp of oppHands) {
+          const oppScore = evaluateHand([...opp, ...fullBoard]);
+          if (oppScore > heroScore) { heroWin = false; break; }
+          if (oppScore === heroScore) tieCount++;
+        }
+        if (heroWin) {
+          if (tieCount === 1) wins++;
+          else ties += 1 / tieCount;
+        }
+      }
+      return { equity: (wins + ties) / iterations };
+    }
+
+    document.getElementById("btnCalc").onclick = () => {
+      if (!currentCards[0] || !currentCards[1]) {
+        log("请至少填入手牌两张");
+        return;
+      }
+      const hole = [cardToInternal(currentCards[0]), cardToInternal(currentCards[1])];
+      const board = [];
+      for (let i = 2; i < 7; i++) if (currentCards[i]) board.push(cardToInternal(currentCards[i]));
+      const numOpp = parseInt(document.getElementById("numOpponents").value, 10);
+      const sims = parseInt(document.getElementById("sims").value, 10);
+      log(`Monte Carlo：${cardToStr(currentCards[0])} ${cardToStr(currentCards[1])} | 公共牌 ${board.length} | 对手 ${numOpp}`);
+      const t0 = performance.now();
+      const result = monteCarloEquity(hole, board, numOpp, sims);
+      const ms = (performance.now() - t0).toFixed(0);
+      const pct = (result.equity * 100).toFixed(1);
+      const el = document.getElementById("equityDisplay");
+      el.textContent = pct + "%";
+      el.className = "equity-box " + (result.equity >= 0.55 ? "high" : result.equity >= 0.35 ? "mid" : "low");
+      document.getElementById("equityDetail").textContent = `含平分 · 耗时 ${ms} ms`;
+      setPipe(4);
+
+      const pot = parseFloat(document.getElementById("potSize").value) || 0;
+      const toCall = parseFloat(document.getElementById("toCall").value) || 0;
+      const potOdds = toCall > 0 ? toCall / (pot + toCall) : 0;
+      const actionEl = document.getElementById("actionBox");
+      const reasonEl = document.getElementById("actionReason");
+      if (toCall === 0) {
+        if (result.equity >= 0.45) {
+          actionEl.textContent = "加注 RAISE"; actionEl.className = "action raise";
+          reasonEl.textContent = `无人下注，胜率 ${pct}% 足够主动价值下注/加注。`;
+        } else {
+          actionEl.textContent = "让牌 CHECK"; actionEl.className = "action check";
+          reasonEl.textContent = `无人下注，胜率 ${pct}% 偏低，建议过牌。`;
+        }
+      } else {
+        if (result.equity > potOdds + 0.05) {
+          actionEl.textContent = "跟注 / 加注 CALL / RAISE"; actionEl.className = "action raise";
+          reasonEl.textContent = `胜率 ${pct}% > 所需底池赔率 ${(potOdds*100).toFixed(1)}%，有正期望。`;
+        } else if (result.equity > potOdds - 0.03) {
+          actionEl.textContent = "边缘 · 倾向弃牌"; actionEl.className = "action check";
+          reasonEl.textContent = `胜率接近底池赔率，结合位置再决定。`;
+        } else {
+          actionEl.textContent = "弃牌 FOLD"; actionEl.className = "action fold";
+          reasonEl.textContent = `胜率 ${pct}% < 所需 ${(potOdds*100).toFixed(1)}%，长期期望为负。`;
+        }
+      }
+      setPipe(5);
+      log(`完成 equity=${pct}%`);
+    };
+
+    log("页面就绪。推荐：捕捉 → 标记（点左上角点数）→ 纯视觉 OCR 识别 → 核对 → 计算胜率。");
+  </script>
+</body>
+</html>
